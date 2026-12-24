@@ -34,11 +34,18 @@ static uint8_t *load_file(const char *path, size_t *len, int align32){
     if(fread(b,1,n,f)!=(size_t)n){fclose(f);free(b);return NULL;}
     b[n]=0; fclose(f); if(len)*len=(size_t)n; return b;
 }
-static int write_loadout(const uint16_t slots[LO_SLOTS]){
-    uint8_t buf[LO_FILE_SIZE]; FILE *f; lo_pack(buf,slots);
-    f=fopen(DIR_E11 "loadout.bin","wb"); if(!f)return -1;
+static int write_file64(const char *path,const uint8_t *buf){
+    FILE *f=fopen(path,"wb"); if(!f)return -1;
     if(fwrite(buf,1,LO_FILE_SIZE,f)!=LO_FILE_SIZE){fclose(f);return -2;}
     return fclose(f)==0?0:-3;
+}
+/* Each game keeps its own picks (loadout-g0.bin = Swap Force, loadout-g1.bin = Trap Team).
+ * loadout.bin is what the portal reads at game start, so it always holds the game last edited. */
+static int write_loadout(const uint16_t slots[LO_SLOTS],int game){
+    uint8_t buf[LO_FILE_SIZE]; char path[64]; int r; lo_pack(buf,slots);
+    snprintf(path,sizeof path,DIR_E11 "loadout-g%d.bin",game);
+    r=write_file64(path,buf); if(r)return r;
+    return write_file64(DIR_E11 "loadout.bin",buf);
 }
 
 /* ---- video / GX --------------------------------------------------------------------------- */
@@ -172,24 +179,25 @@ static void error_screen(const char *l1,const char *l2,const char *l3){
 #define CELL_W 120
 #define CELL_H 112
 
-static void draw_ui(const ui_t *u,const char *status,GXColor status_col){
+static void draw_ui(const ui_t *u,const char *game,const char *status,GXColor status_col){
     const index_t *ix=u->ix; int r,c,i; char buf[96];
     rect(0,0,640,42,PANEL); text(16,8,0.95f,GOLD,"SKYLANDERS LOADOUT");
-    text_fit(300,12,0.7f,324,WHITE,ix->sec_title[ix->fig[u->cursor].section]);
+    snprintf(buf,sizeof buf,"%s: %s",game,ix->sec_title[ix->fig[ui_cursor_id(u)].section]);
+    text_fit(300,12,0.7f,324,WHITE,buf);
     for(r=0;r<GRID_ROWS;r++)for(c=0;c<GRID_COLS;c++){
-        int idx=(u->top_row+r)*GRID_COLS+c; float x=GX0+c*CELL_W,y=GY0+r*CELL_H; int s;
-        if(idx>=ix->n)continue;
-        s=ui_slot_of(u,(uint16_t)idx);
-        draw_thumb(idx,x+12,y,THUMB_W,THUMB_H,(GXColor){255,255,255,s>=0?255:215});
+        int pos=(u->top_row+r)*GRID_COLS+c; float x=GX0+c*CELL_W,y=GY0+r*CELL_H; int s,fid;
+        if(pos>=ix->nview)continue;
+        fid=ix->view[pos]; s=ui_slot_of(u,(uint16_t)fid);
+        draw_thumb(fid,x+12,y,THUMB_W,THUMB_H,(GXColor){255,255,255,s>=0?255:215});
         if(s>=0){ frame_rect(x+12,y,THUMB_W,THUMB_H,3,GREEN); rect(x+12,y,22,20,GREEN); snprintf(buf,sizeof buf,"%d",s+1); text(x+17,y-1,0.75f,(GXColor){10,30,10,255},buf); }
-        if(idx==u->cursor)frame_rect(x+8,y-4,THUMB_W+8,THUMB_H+8+15,3,GOLD);
-        text_center(x+CELL_W/2,y+THUMB_H+1,0.55f,CELL_W-6,idx==u->cursor?WHITE:DIM,ix->fig[idx].label);
+        if(pos==u->cursor)frame_rect(x+8,y-4,THUMB_W+8,THUMB_H+8+15,3,GOLD);
+        text_center(x+CELL_W/2,y+THUMB_H+1,0.55f,CELL_W-6,pos==u->cursor?WHITE:DIM,ix->fig[fid].label);
     }
     /* scroll position */
-    { int rows=(ix->n+GRID_COLS-1)/GRID_COLS; float th=GRID_ROWS*CELL_H; rect(626,GY0,6,th,(GXColor){40,44,70,255});
+    { int rows=(ix->nview+GRID_COLS-1)/GRID_COLS; float th=GRID_ROWS*CELL_H; rect(626,GY0,6,th,(GXColor){40,44,70,255});
       rect(626,GY0+th*u->top_row/rows,6,th*GRID_ROWS/rows,DIM); }
     /* name of the highlighted figure */
-    text_fit(20,GY0+GRID_ROWS*CELL_H+2,0.75f,410,WHITE,ix->fig[u->cursor].name);
+    text_fit(20,GY0+GRID_ROWS*CELL_H+2,0.75f,410,WHITE,ix->fig[ui_cursor_id(u)].name);
     /* loadout bar */
     for(i=0;i<LO_SLOTS;i++){
         float x=16+i*38,y=406;
@@ -202,9 +210,33 @@ static void draw_ui(const ui_t *u,const char *status,GXColor status_col){
     if(status&&*status)text_fit(440,GY0+GRID_ROWS*CELL_H+6,0.6f,190,status_col,status);
 }
 
-int main(void){
+static int choose_game(const index_t *ix){
+    int sel=0,p,i;
+    for(;;){
+        u32 down; WPAD_ScanPads(); down=WPAD_ButtonsDown(0)|WPAD_ButtonsDown(1)|WPAD_ButtonsDown(2)|WPAD_ButtonsDown(3);
+        if(down&WPAD_BUTTON_UP)  sel=(sel+ix->nprof-1)%ix->nprof;
+        if(down&WPAD_BUTTON_DOWN)sel=(sel+1)%ix->nprof;
+        if(down&WPAD_BUTTON_A)   return sel;
+        if(down&WPAD_BUTTON_HOME)exit(0);
+        frame_begin();
+        rect(0,0,640,42,PANEL); text(16,8,0.95f,GOLD,"SKYLANDERS LOADOUT");
+        text(60,110,0.9f,WHITE,"Which game are you playing?");
+        for(p=0;p<ix->nprof;p++){
+            char buf[96]; int count=0; float y=170+p*70;
+            for(i=0;i<ix->n;i++) if(ix->fig[i].profiles&(1u<<p))count++;
+            rect(60,y,520,56,p==sel?(GXColor){60,66,110,255}:PANEL);
+            if(p==sel)frame_rect(60,y,520,56,3,GOLD);
+            text(80,y+12,0.9f,p==sel?GOLD:WHITE,ix->prof_name[p]);
+            snprintf(buf,sizeof buf,"%d figures",count); text(420,y+18,0.65f,DIM,buf);
+        }
+        text(60,420,0.6f,DIM,"D-pad up/down   A choose   HOME exit");
+        frame_end();
+    }
+}
+
+int main(int argc,char **argv){
     static index_t ix; static ui_t ui; static uint16_t saved[LO_SLOTS];
-    uint8_t *itxt,*cat=NULL,*lo; size_t n,cn,ln; int i,rc; char status[96]=""; GXColor scol=DIM; int status_frames=0;
+    uint8_t *itxt,*cat=NULL,*lo; size_t n,cn,ln; int i,rc,game; char status[96]=""; GXColor scol=DIM; int status_frames=0;
     video_init(); WPAD_Init(); WPAD_SetDataFormat(WPAD_CHAN_ALL,WPAD_FMT_BTNS);
     if(!fatInitDefault()){ error_screen("Could not read the SD card.",NULL,NULL); }
     if(font_load()!=0){ for(;;){ WPAD_ScanPads(); if(WPAD_ButtonsDown(0)&WPAD_BUTTON_HOME)exit(0); VIDEO_WaitVSync(); } } /* no font: cannot show text at all */
@@ -216,9 +248,13 @@ int main(void){
     rc=idx_check_catalog(&ix,cat,cn);
     if(rc<0)error_screen("Your figure library changed since the","launcher pictures were made.","Run make_assets.py again so they match.");
     if(thumbs_open()!=0)error_screen("Missing or damaged thumbs.bin.","Run make_assets.py again.",NULL);
+    game=-1;                                            /* the Homebrew Channel icon says which game: "swap" or "trap" */
+    if(argc>1){ if(!strcmp(argv[1],"swap"))game=0; else if(!strcmp(argv[1],"trap"))game=1; }
+    if(game<0||game>=ix.nprof)game=ix.nprof>1?choose_game(&ix):0;
+    if(idx_build_view(&ix,game)==0)error_screen("No figures are listed for this game.","Run make_assets.py again.",NULL);
     for(i=0;i<LO_SLOTS;i++)saved[i]=LO_EMPTY;
-    lo=load_file(DIR_E11 "loadout.bin",&ln,0);
-    if(lo&&ln>=LO_FILE_SIZE)lo_unpack(lo,saved,ix.n);
+    { char path[64]; snprintf(path,sizeof path,DIR_E11 "loadout-g%d.bin",game);
+      lo=load_file(path,&ln,0); if(lo&&ln>=LO_FILE_SIZE)lo_unpack(lo,saved,ix.n); }
     ui_init(&ui,&ix,saved);
     for(;;){
         u32 down; int flags=0;
@@ -235,13 +271,13 @@ int main(void){
         if(down&WPAD_BUTTON_2)    flags|=ui_key(&ui,K_2);
         if(down&WPAD_BUTTON_HOME) flags|=ui_key(&ui,K_HOME);
         if(flags&UI_CHANGED){
-            if(write_loadout(ui.slots)==0){ snprintf(status,sizeof status,"Saved"); scol=GREEN; }
+            if(write_loadout(ui.slots,game)==0){ snprintf(status,sizeof status,"Saved"); scol=GREEN; }
             else { snprintf(status,sizeof status,"Could not write loadout.bin - is the SD card locked?"); scol=RED; }
             status_frames=120;
         }
-        if(flags&UI_EXIT){ write_loadout(ui.slots); exit(0); }
+        if(flags&UI_EXIT){ write_loadout(ui.slots,game); exit(0); }
         if(status_frames>0&&--status_frames==0)status[0]=0;
-        frame_begin(); draw_ui(&ui,status,scol); frame_end();
+        frame_begin(); draw_ui(&ui,ix.prof_name[game],status,scol); frame_end();
     }
     return 0;
 }

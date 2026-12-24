@@ -37,6 +37,22 @@ def load_font(size):
         if Path(f).exists(): return ImageFont.truetype(f, size)
     return ImageFont.load_default(size)
 
+# Games the launcher can be set up for. Each figure carries a bit per game it works in.
+#   Swap Force plays Spyro's Adventure + Giants + Swap Force figures (not Trap Team; Sidekicks only work in Trap Team and later).
+#   Trap Team plays everything from games 1-4.  "Unreleased" entries are debug leftovers, hidden everywhere.
+PROFILES = ["Swap Force", "Trap Team"]
+
+def profile_mask(parts):
+    game = int(re.match(r"(\d+)", parts[0]).group(1)) if re.match(r"\d+", parts[0]) else 0
+    cat = parts[1].lower() if len(parts) > 2 else ""
+    if "unreleased" in cat or game > 4: return 0
+    if game == 0: return 0b11                               # library without the pack's folder layout: show everywhere
+    mask = 0b10                                             # Trap Team
+    if game <= 3 and "sidekick" not in cat: mask |= 0b01    # Swap Force
+    return mask
+
+def is_swapper(stem): return stem.endswith(" Top") or stem.endswith(" Bottom")
+
 def section_title(parts):
     game = re.sub(r"^\d+\.\s*", "", parts[0]); cat = re.sub(r"^\d+\)\s*", "", parts[1]) if len(parts) > 2 else ""
     return f"{game} - {cat}" if cat else game
@@ -87,12 +103,16 @@ def main():
         sid = len(sections) - 1; stem = PureWindowsPath(e["source"]).stem
         label = e.get("display_name", e["name"])
         art = cards.get(norm(stem))
-        if art: im = Image.open(art).convert("RGB").resize((TW, TH), Image.LANCZOS)
+        if art:
+            im = Image.open(art).convert("RGB")
+            if is_swapper(stem): im = im.rotate(90)              # swapper cards are stored rotated 90 degrees clockwise
+            im = im.resize((TW, TH), Image.LANCZOS)
         else: im = placeholder(stem, SECTION_TINT[sid % len(SECTION_TINT)]); missing += 1
         thumbs += gx_tiles(im, 4, 4, rgb565)
         full = re.sub(r"[^\x20-\x7e]", "", stem)
-        rows.append(f"F\t{e['index']}\t{e['fnv']:08x}\t{sid}\t{label}\t{full}")
-    txt = ["SKLI 1", f"N\t{len(lib)}\t{len(sections)}"] + [f"S\t{i}\t{t}" for i, t in enumerate(sections)] + rows
+        rows.append(f"F\t{e['index']}\t{e['fnv']:08x}\t{sid}\t{profile_mask(parts)}\t{label}\t{full}")
+    txt = ["SKLI 2", f"N\t{len(lib)}\t{len(sections)}\t{len(PROFILES)}"] + [f"P\t{i}\t{n}" for i, n in enumerate(PROFILES)] \
+          + [f"S\t{i}\t{t}" for i, t in enumerate(sections)] + rows
     (a.out / "index.txt").write_text("\n".join(txt) + "\n", encoding="ascii", errors="replace")
     (a.out / "thumbs.bin").write_bytes(b"SKTH" + struct.pack(">IHH", len(lib), TW, TH) + bytes(4) + bytes(thumbs))
     build_font(a.out)
