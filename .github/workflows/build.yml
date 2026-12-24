@@ -9,8 +9,8 @@ jobs:
       - name: Make sure libfat is installed
         run: dkp-pacman -S --noconfirm --needed libfat-ogc || true
       - name: Build
-        run: make
+        run: make -C launcher-src
       - uses: actions/upload-artifact@v4
         with:
           name: skylanders-loadout-boot-dol
-          path: boot.dol
+          path: launcher-src/boot.dol
